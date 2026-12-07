@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkyTrack // Live Flight Radar</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #1e293b; font-family: system-ui, -apple-system, sans-serif; }
+    #map { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 1; }
+
+    /* Top search bar like FR24 */
+    .top-search {
+      position: fixed; top: 14px; right: 64px; z-index: 20;
+      width: 270px; background: rgba(15, 23, 42, 0.9); color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px;
+      padding: 8px 12px; font-size: 13px; outline: none; box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+    }
+    .top-search::placeholder { color: #94a3b8; }
+
+    /* Left-hand flight info drawer like FR24 */
+    #flight-card {
+      display: none; position: fixed; top: 0; left: 0; bottom: 0; width: 325px; z-index: 25;
+      background: #14181f; color: #f1f5f9; border-right: 1px solid rgba(255,255,255,0.1);
+      box-shadow: 6px 0 28px rgba(0,0,0,0.5); flex-direction: column; overflow-y: auto;
+    }
+    #flight-card.open { display: flex; }
+
+    .card-header {
+      padding: 14px 16px; background: #1b212c; border-bottom: 1px solid rgba(255,255,255,0.08);
+      display: flex; justify-content: space-between; align-items: flex-start;
+    }
+    .badges { display: flex; gap: 6px; margin-top: 4px; }
+    .badge { font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: #2d3748; color: #e2e8f0; }
+
+    .route-banner {
+      padding: 14px 16px; background: #171c26; border-bottom: 1px solid rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .airport-code { font-size: 28px; font-weight: 800; letter-spacing: 0.5px; color: #fff; }
+    .airport-sub { font-size: 10px; color: #94a3b8; max-width: 110px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .route-arrow { color: #facc15; font-size: 20px; font-weight: 700; }
+
+    .telem-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+      background: rgba(255,255,255,0.08); border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .telem-cell { background: #14181f; padding: 10px 14px; }
+    .telem-lbl { font-size: 10px; text-transform: uppercase; color: #94a3b8; letter-spacing: 0.4px; }
+    .telem-val { font-size: 14px; font-weight: 700; color: #f8fafc; margin-top: 2px; }
+
+    .card-actions {
+      margin-top: auto; display: grid; grid-template-columns: repeat(3, 1fr);
+      background: #1b212c; border-top: 1px solid rgba(255,255,255,0.1);
+    }
+    .act-btn {
+      background: none; border: none; color: #cbd5e1; padding: 12px 6px;
+      font-size: 11px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px;
+    }
+    .act-btn:hover { background: rgba(255,255,255,0.06); color: #facc15; }
+
+    /* Bottom bar like FR24 */
+    .bottom-bar {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 20;
+      background: rgba(20, 24, 31, 0.92); border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 10px; padding: 6px 14px; display: flex; align-items: center; gap: 14px;
+      color: #e2e8f0; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+    .bar-btn {
+      background: #252d3a; border: 1px solid rgba(255,255,255,0.1); color: #f8fafc;
+      padding: 5px 10px; border-radius: 6px; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .bar-btn.active { background: #eab308; color: #0f172a; }
+
+    .plane-label {
+      background: #facc15; color: #0f172a; font-weight: 800; font-size: 11px;
+      padding: 1px 5px; border-radius: 4px; border: 1px solid #0f172a; white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <input id="search" class="top-search" type="text" placeholder="Find flights, airports and more" />
+
+  <aside id="flight-card">
+    <div class="card-header">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span id="c-callsign" style="font-size:20px;font-weight:800;color:#fff;">--</span>
+          <span id="c-num" class="badge">--</span>
+          <span id="c-ac" class="badge">--</span>
+        </div>
+        <div id="c-country" style="font-size:12px;color:#94a3b8;margin-top:4px;">--</div>
+      </div>
+      <button onclick="closeCard()" style="background:none;border:none;color:#94a3b8;font-size:22px;cursor:pointer;line-height:1;">&times;</button>
+    </div>
+
+    <div class="route-banner">
+      <div>
+        <div id="c-orig-code" class="airport-code">---</div>
+        <div id="c-orig-name" class="airport-sub">Origin</div>
+      </div>
+      <div class="route-arrow">&rarr;</div>
+      <div style="text-align:right;">
+        <div id="c-dest-code" class="airport-code">---</div>
+        <div id="c-dest-name" class="airport-sub" style="margin-left:auto;">Destination</div>
+      </div>
+    </div>
+
+    <div class="telem-grid">
+      <div class="telem-cell">
+        <div class="telem-lbl">Flying Over</div>
+        <div id="c-city" class="telem-val" style="color:#38bdf8;font-size:12px;">Locating...</div>
+      </div>
+      <div class="telem-cell">
+        <div class="telem-lbl">Altitude</div>
+        <div id="c-alt" class="telem-val">--</div>
+      </div>
+      <div class="telem-cell">
+        <div class="telem-lbl">Ground Speed</div>
+        <div id="c-spd" class="telem-val">--</div>
+      </div>
+      <div class="telem-cell">
+        <div class="telem-lbl">Heading</div>
+        <div id="c-hdg" class="telem-val">--</div>
+      </div>
+      <div class="telem-cell">
+        <div class="telem-lbl">Vertical Rate</div>
+        <div id="c-vr" class="telem-val">--</div>
+      </div>
+      <div class="telem-cell">
+        <div class="telem-lbl">Coordinates</div>
+        <div id="c-pos" class="telem-val" style="font-size:12px;">--</div>
+      </div>
+    </div>
+
+    <div class="card-actions">
+      <button class="act-btn" onclick="zoomToRoute()">
+        <span>&#10530;</span>
+        <span>Route</span>
+      </button>
+      <button id="follow-btn" class="act-btn" onclick="toggleFollow()">
+        <span>&#8982;</span>
+        <span>Follow</span>
+      </button>
+      <button class="act-btn" onclick="closeCard()">
+        <span>&#10005;</span>
+        <span>Close</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="bottom-bar">
+    <span>Flights: <strong id="count-lbl" style="color:#facc15;">0</strong></span>
+    <button id="gnd-btn" class="bar-btn" onclick="toggleGround()">Hide Ground</button>
+    <button class="bar-btn" onclick="closeCard()">Clear Route</button>
+  </div>
+
+  <script>
+    const map = L.map('map', { zoomControl: false }).setView([28.61, 77.21], 6);
+    L.control.zoom({ position: 'topright' }).addTo(map);
+
+    // Rich terrain/topographic map with state & city labels (Esri World Topo + Street fallback)
+    const topoLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Tiles &copy; Esri',
+      maxZoom: 18
+    }).addTo(map);
+
+    const streetLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Tiles &copy; Esri',
+      maxZoom: 18
+    });
+
+    topoLayer.on('tileerror', () => {
+      if (!map.hasLayer(streetLayer)) streetLayer.addTo(map);
+    });
+
+    setTimeout(() => map.invalidateSize(), 200);
+
+    let markers = {};
+    let flights = [];
+    let selectedId = null;
+    let hideGround = false;
+    let followSelected = false;
+    let routePolyline = null;
+    let routeBounds = null;
+    let lastCityKey = '';
+
+    function createPlaneDivIcon(flight, isSelected) {
+      const fill = isSelected ? '#ef4444' : '#facc15';
+      const size = isSelected ? 28 : 22;
+      const anchor = size / 2;
+      const labelHtml = isSelected
+        ? `<div class="plane-label" style="position:absolute;left:${size + 4}px;top:2px;">${flight.callsign}</div>`
+        : '';
+
+      return L.divIcon({
+        className: '',
+        iconSize: [size, size],
+        iconAnchor: [anchor, anchor],
+        html: `
+          <div style="position:relative;width:${size}px;height:${size}px;">
+            <div style="transform:rotate(${flight.heading || 0}deg);width:${size}px;height:${size}px;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.75));">
+              <svg viewBox="0 0 24 24" fill="${fill}" stroke="#1e293b" stroke-width="1.2" width="${size}" height="${size}">
+                <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
+              </svg>
+            </div>
+            ${labelHtml}
+          </div>`
+      });
+    }
+
+    function clearRoute() {
+      if (routePolyline) {
+        map.removeLayer(routePolyline);
+        routePolyline = null;
+      }
+      routeBounds = null;
+    }
+
+    function drawRouteLine(flight, trailCoords, originCoords, destCoords) {
+      clearRoute();
+      const pts = [];
+      if (Array.isArray(originCoords) && originCoords.length === 2) pts.push(originCoords);
+      if (Array.isArray(trailCoords) && trailCoords.length > 0) {
+        for (const c of trailCoords) {
+          if (Array.isArray(c) && c.length === 2) pts.push(c);
+        }
+      }
+      pts.push([flight.lat, flight.lon]);
+      if (Array.isArray(destCoords) && destCoords.length === 2) pts.push(destCoords);
+
+      if (pts.length > 1) {
+        routePolyline = L.polyline(pts, {
+          color: '#facc15',
+          weight: 4,
+          opacity: 0.95
+        }).addTo(map);
+        routeBounds = routePolyline.getBounds();
+      }
+    }
+
+    function zoomToRoute() {
+      if (routeBounds && routeBounds.isValid()) {
+        map.fitBounds(routeBounds, { padding: [60, 60] });
+      }
+    }
+
+    function toggleFollow() {
+      followSelected = !followSelected;
+      document.getElementById('follow-btn').style.color = followSelected ? '#facc15' : '';
+      if (followSelected && selectedId) {
+        const f = flights.find(x => x.icao24 === selectedId);
+        if (f) map.panTo([f.lat, f.lon]);
+      }
+    }
+
+    function toggleGround() {
+      hideGround = !hideGround;
+      document.getElementById('gnd-btn').classList.toggle('active', hideGround);
+      render();
+    }
+
+    async function lookupCity(lat, lon, icao) {
+      const key = `${lat.toFixed(1)},${lon.toFixed(1)}`;
+      if (key === lastCityKey) return;
+      lastCityKey = key;
+      try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=10&addressdetails=1`);
+        const d = await r.json();
+        if (selectedId !== icao) return;
+        const a = d.address || {};
+        const place = a.city || a.town || a.village || a.county || a.state || 'Airspace';
+        document.getElementById('c-city').textContent = place;
+      } catch {
+        if (selectedId === icao) {
+          document.getElementById('c-city').textContent = `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+        }
+      }
+    }
+
+    async function selectFlight(icao) {
+      selectedId = icao;
+      lastCityKey = '';
+      const f = flights.find(x => x.icao24 === icao);
+      if (!f) return;
+
+      document.getElementById('flight-card').classList.add('open');
+      document.getElementById('c-callsign').textContent = f.callsign || f.icao24.toUpperCase();
+      document.getElementById('c-num').textContent = f.flight_number || f.callsign;
+      document.getElementById('c-ac').textContent = f.aircraft_code || 'AIR';
+      document.getElementById('c-country').textContent = f.country;
+      document.getElementById('c-orig-code').textContent = f.origin || '---';
+      document.getElementById('c-dest-code').textContent = f.destination || '---';
+      document.getElementById('c-orig-name').textContent = f.origin && f.origin !== 'N/A' ? `Airport ${f.origin}` : 'Unknown Origin';
+      document.getElementById('c-dest-name').textContent = f.destination && f.destination !== 'N/A' ? `Airport ${f.destination}` : 'Unknown Dest';
+      document.getElementById('c-alt').textContent = f.on_ground ? 'On Ground' : `${f.alt_ft.toLocaleString()} ft`;
+      document.getElementById('c-spd').textContent = `${f.speed_kts} kts`;
+      document.getElementById('c-hdg').textContent = `${f.heading}°`;
+      document.getElementById('c-vr').textContent = `${f.vertical_rate > 0 ? '+' : ''}${f.vertical_rate} ft/m`;
+      document.getElementById('c-pos').textContent = `${f.lat.toFixed(2)}°N, ${f.lon.toFixed(2)}°E`;
+      document.getElementById('c-city').textContent = 'Locating...';
+
+      drawRouteLine(f, f.trail || [], null, null);
+      lookupCity(f.lat, f.lon, f.icao24);
+      if (followSelected) map.panTo([f.lat, f.lon]);
+      render();
+
+      try {
+        const res = await fetch(`/api/track/${icao}`);
+        const data = await res.json();
+        if (selectedId === icao) {
+          if (data.origin_name) document.getElementById('c-orig-name').textContent = data.origin_name;
+          if (data.dest_name) document.getElementById('c-dest-name').textContent = data.dest_name;
+          drawRouteLine(f, data.trail || f.trail || [], data.origin_coords, data.dest_coords);
+        }
+      } catch {}
+    }
+
+    function closeCard() {
+      selectedId = null;
+      followSelected = false;
+      document.getElementById('follow-btn').style.color = '';
+      document.getElementById('flight-card').classList.remove('open');
+      clearRoute();
+      render();
+    }
+
+    function render() {
+      const q = document.getElementById('search').value.trim().toLowerCase();
+      const visible = flights.filter(f => {
+        if (hideGround && f.on_ground) return false;
+        if (!q) return true;
+        return (
+          (f.callsign || '').toLowerCase().includes(q) ||
+          (f.origin || '').toLowerCase().includes(q) ||
+          (f.destination || '').toLowerCase().includes(q) ||
+          (f.country || '').toLowerCase().includes(q)
+        );
+      });
+
+      document.getElementById('count-lbl').textContent = visible.length;
+
+      const ids = new Set(visible.map(f => f.icao24));
+      Object.keys(markers).forEach(k => {
+        if (!ids.has(k)) {
+          map.removeLayer(markers[k]);
+          delete markers[k];
+        }
+      });
+
+      visible.forEach(f => {
+        const isSel = f.icao24 === selectedId;
+        const icon = createPlaneDivIcon(f, isSel);
+        if (markers[f.icao24]) {
+          markers[f.icao24].setLatLng([f.lat, f.lon]).setIcon(icon);
+        } else {
+          markers[f.icao24] = L.marker([f.lat, f.lon], { icon })
+            .addTo(map)
+            .on('click', () => selectFlight(f.icao24));
+        }
+      });
+    }
+
+    async function loadFlights() {
+      const b = map.getBounds();
+      const params = new URLSearchParams({
+        lamin: b.getSouth(),
+        lamax: b.getNorth(),
+        lomin: b.getWest(),
+        lomax: b.getEast()
+      });
+      try {
+        const res = await fetch(`/api/flights?${params}`);
+        const data = await res.json();
+        flights = data.flights || [];
+        render();
+
+        if (selectedId) {
+          const cur = flights.find(x => x.icao24 === selectedId);
+          if (cur) {
+            document.getElementById('c-alt').textContent = cur.on_ground ? 'On Ground' : `${cur.alt_ft.toLocaleString()} ft`;
+            document.getElementById('c-spd').textContent = `${cur.speed_kts} kts`;
+            document.getElementById('c-pos').textContent = `${cur.lat.toFixed(2)}°N, ${cur.lon.toFixed(2)}°E`;
+            lookupCity(cur.lat, cur.lon, cur.icao24);
+            if (followSelected) map.panTo([cur.lat, cur.lon]);
+          }
+        }
+      } catch {}
+    }
+
+    document.getElementById('search').addEventListener('input', render);
+    map.on('moveend', loadFlights);
+    loadFlights();
+    setInterval(loadFlights, 12000);
+  </script>
+</body>
+</html>
